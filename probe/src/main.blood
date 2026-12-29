@@ -1,4 +1,4 @@
-/// `probe` lists the cameras. `probe grab [N] [WxH is not asked]` turns camera 0 on for N frames and prints numbers about them.
+/// `probe` lists the cameras. `probe grab` turns camera 0 on for 30 frames and prints numbers about them.
 namespace probe
 
 fn mean(b: [u8]) -> f64 {
