@@ -3,6 +3,8 @@
 Webcam frames for [Blood](https://github.com/anomalyco/blood) programs on Windows. Blood only: no C shim, no helper DLL.
 It uses Video for Windows (`avicap32.dll`), an old plain C interface that Windows 11 still has. Early, and tried with one USB camera.
 
+**Status: a probe.** Frames arrive and change from one to the next, but every frame captured so far was almost black (a covered lens or a dark room), so a recognisable picture has not been confirmed yet.
+
 ```blood
 provide { webcam.Vfw } {
     for d in webcam.devices() { .. }            // d.index, d.name; the camera stays off
