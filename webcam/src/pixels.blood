@@ -23,6 +23,18 @@ fn put_number(mut b: [u8], at: u64, v: u32) {
     for i in 0..4 { b[at + i] = ((v >> (i * 8).to_u32()) & 255).to_u8() }
 }
 
+/// A BITMAPINFOHEADER. `code` is 0 for plain RGB.
+fn new_header(w: u32, h: u32, bits: u32, code: u32) -> Vec<u8> {
+    let b: Vec<u8> = Vec.filled(HEADER_SIZE, 0u8)
+    put_number(mut b, 0, 40)
+    put_number(mut b, 4, w)
+    put_number(mut b, 8, h)
+    put_number(mut b, 12, 1 | (bits << 16))
+    put_number(mut b, 16, code)
+    if h < 0x80000000 { put_number(mut b, 20, (w * bits + 31) / 32 * 4 * h) }
+    b
+}
+
 /// Reads a BITMAPINFOHEADER; `.None` if it makes no sense.
 pub fn read_format(b: [u8]) -> Option<Format> {
     if b.len() < HEADER_SIZE || number_at(b, 0) < 40 { return .None }

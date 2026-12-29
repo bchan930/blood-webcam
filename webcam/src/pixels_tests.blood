@@ -1,17 +1,10 @@
 namespace webcam
 
-fn header(w: u32, h: u32, bits: u32, code: u32) -> Vec<u8> {
-    let b: Vec<u8> = Vec.filled(40, 0u8)
-    put_number(mut b, 0, 40)
-    put_number(mut b, 4, w)
-    put_number(mut b, 8, h)
-    put_number(mut b, 12, 1 | (bits << 16))
-    put_number(mut b, 16, code)
-    b
-}
+fn header(w: u32, h: u32, bits: u32, code: u32) -> Vec<u8> { new_header(w, h, bits, code) }
 
 test "a BITMAPINFOHEADER is 40 bytes and reads back" {
-    assert HEADER_SIZE == 40
+    assert header(640, 480, 24, 0).len() == 40
+    assert number_at(header(3, 2, 24, 0), 20) == 24
     let .Some(f) = read_format(header(640, 480, 24, 0)) else { assert false; return }
     assert f.width == 640 && f.height == 480 && f.bottom_up
     assert packing_name(f.packing) == "RGB24"

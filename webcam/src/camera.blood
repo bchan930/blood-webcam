@@ -98,14 +98,15 @@ pub fn open(index: u32, width: u32, height: u32) -> Camera needs { Vfw } fails {
         fail CameraError { why: "driver $index does not connect: no camera, or another program or the privacy settings hold it" }
     }
     let found: Option<(Format, Vec<u8>)> = current_format(window)
-    if found is .Some(now) && width > 0 && height > 0 && (now.0.width != width.to_u64() || now.0.height != height.to_u64()) {
-        let b: Vec<u8> = now.1.clone()
-        put_number(mut b, 4, width)
-        put_number(mut b, 8, height)
-        let bits: u32 = number_at(b, 12) >> 16
-        put_number(mut b, 20, (width * bits + 31) / 32 * 4 * height)
-        Vfw.give_format(window, SET_FORMAT, b.len(), b)
-        found = current_format(window)
+    if found is .Some(now) {
+        let w: u32 = if width > 0 && height > 0 { width } else { now.0.width.to_u32() }
+        let h: u32 = if width > 0 && height > 0 { height } else { now.0.height.to_u32() }
+        // Many drivers start in MJPG, which we cannot read: ask for plain dots first, keep the driver's own if it has none.
+        for ask in [(YUY2, 16u32), (0u32, 24u32)] {
+            if Vfw.give_format(window, SET_FORMAT, HEADER_SIZE, new_header(w, h, ask.1, ask.0)) == 0 { continue }
+            found = current_format(window)
+            if found is .Some(then) && !(then.0.packing is .Other { .. }) { break }
+        }
     }
     let .Some(got) = found else {
         shut(window)
