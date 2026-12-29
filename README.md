@@ -14,8 +14,15 @@ provide { webcam.Vfw } {
 }
 ```
 
-Failures are `webcam.CameraError { why }`. Depend on it with `Dep { name: "webcam", allow_ffi: true }`; from another repository
-also `allow_callbacks: ["blood_webcam_frame"]`.
+Failures are `webcam.CameraError { why }`.
+
+## Install
+
+```sh
+blood pkg add https://github.com/bchan930/blood-webcam --tag v0.1.0 --name webcam --path webcam --allow-ffi --allow-callback blood_webcam_frame
+```
+
+The package sits in the `webcam` folder of this repository, hence `--path webcam`. It calls Windows directly and receives frames through one callback, so both must be allowed.
 
 ## What works
 
