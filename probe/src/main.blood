@@ -1,0 +1,45 @@
+/// `probe` lists the cameras. `probe grab [N] [WxH is not asked]` turns camera 0 on for N frames and prints numbers about them.
+namespace probe
+
+fn mean(b: [u8]) -> f64 {
+    let sum: u64 = 0
+    for v in b { sum += v.to_u64() }
+    sum.to_f64() / std.num.max(b.len(), 1).to_f64()
+}
+
+fn difference(a: [u8], b: [u8]) -> f64 {
+    if a.len() != b.len() || a.len() == 0 { return -1.0 }
+    let sum: u64 = 0
+    for i in 0..a.len() { sum += if a[i] > b[i] { (a[i] - b[i]).to_u64() } else { (b[i] - a[i]).to_u64() } }
+    sum.to_f64() / a.len().to_f64()
+}
+
+fn watch(frames: u64) needs { webcam.Vfw, std.sys.Stdio } fails { std.sys.IoError, webcam.CameraError } {
+    let start: u64 = std.perf.now_ns()
+    let camera: webcam.Camera = webcam.open(0, 640, 480)?
+    defer webcam.close(mut camera)
+    let f: webcam.Format = camera.format
+    std.sys.Stdio.write_out("open: ${f.width}x${f.height} ${webcam.packing_name(f.packing)}, ${(std.perf.now_ns() - start) / 1000000} ms\n")?
+    let last: Vec<u8> = []
+    let began: u64 = std.perf.now_ns()
+    for i in 0..frames {
+        let p: webcam.Frame = webcam.grab(mut camera)?
+        if i % 5 == 0 || i + 1 == frames {
+            std.sys.Stdio.write_out("frame $i: ${p.width}x${p.height}, ${p.rgb.len()} bytes, brightness ${mean(p.rgb)}, difference ${difference(p.rgb, last)}, at ${(std.perf.now_ns() - began) / 1000000} ms\n")?
+        }
+        last = p.rgb.clone()
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, webcam.Vfw } {
+        let args: Vec<str> = std.os.args()
+        for d in webcam.devices() { std.sys.Stdio.write_out("camera ${d.index}: ${d.name}\n")? }
+        if args.len() == 0 || args[0] != "grab" { return 0 }
+        try { watch(30)? } catch {
+            webcam.CameraError { why } => { std.sys.Stdio.eprintln(why); return 1 }
+            std.sys.IoError { .. } => return 2
+        }
+        0
+    }
+}

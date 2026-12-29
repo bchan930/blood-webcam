@@ -1,0 +1,43 @@
+namespace webcam
+
+fn header(w: u32, h: u32, bits: u32, code: u32) -> Vec<u8> {
+    let b: Vec<u8> = Vec.filled(40, 0u8)
+    put_number(mut b, 0, 40)
+    put_number(mut b, 4, w)
+    put_number(mut b, 8, h)
+    put_number(mut b, 12, 1 | (bits << 16))
+    put_number(mut b, 16, code)
+    b
+}
+
+test "a BITMAPINFOHEADER is 40 bytes and reads back" {
+    assert HEADER_SIZE == 40
+    let .Some(f) = read_format(header(640, 480, 24, 0)) else { assert false; return }
+    assert f.width == 640 && f.height == 480 && f.bottom_up
+    assert packing_name(f.packing) == "RGB24"
+    let .Some(g) = read_format(header(640, 0xfffffe20, 32, 0)) else { assert false; return }
+    assert g.height == 480 && !g.bottom_up
+    assert read_format(header(640, 480, 24, 0).slice(0, 39)).is_none()
+    assert read_format(header(0, 480, 24, 0)).is_none()
+}
+
+test "unknown packings are named and refused" {
+    let .Some(f) = read_format(header(2, 2, 0, 0x47504a4d)) else { assert false; return }
+    assert packing_name(f.packing) == "MJPG"
+    assert to_frame(f, Vec.filled(64, 0u8)).is_none()
+}
+
+test "bottom-up rows are flipped and padding dropped" {
+    let .Some(f) = read_format(header(1, 2, 24, 0)) else { assert false; return }
+    let .Some(p) = to_frame(f, [1, 2, 3, 0, 4, 5, 6, 0]) else { assert false; return }
+    assert p.rgb.view_of() == [6u8, 5, 4, 3, 2, 1]
+    assert to_frame(f, [1, 2, 3, 0]).is_none()
+}
+
+test "YUY2 becomes RGB" {
+    let .Some(f) = read_format(header(2, 2, 16, YUY2)) else { assert false; return }
+    // black and white, then two reds
+    let .Some(p) = to_frame(f, [16, 128, 235, 128, 82, 90, 82, 240]) else { assert false; return }
+    assert p.rgb.view_of()[0..6] == [0u8, 0, 0, 255, 255, 255]
+    assert p.rgb[6] > 250 && p.rgb[7] < 5 && p.rgb[8] < 5
+}

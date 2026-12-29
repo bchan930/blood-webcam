@@ -1,0 +1,103 @@
+/// The pure part: what the driver's bytes mean. No camera is needed for anything here.
+namespace webcam
+
+/// A picture: rows from the top down, three bytes (red, green, blue) a dot, no padding.
+pub struct Frame { width: u64, height: u64, rgb: Vec<u8> }
+
+/// How a driver packs its dots.
+@derive(Copy)
+pub enum Packing { Bgr24, Bgr32, Yuy2, Other { code: u32 } }
+
+/// What a BITMAPINFOHEADER says.
+@derive(Copy)
+pub struct Format { width: u64, height: u64, bottom_up: bool, packing: Packing }
+
+const HEADER_SIZE: u64 = 40
+const YUY2: u32 = 0x32595559
+
+fn number_at(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+fn put_number(mut b: [u8], at: u64, v: u32) {
+    for i in 0..4 { b[at + i] = ((v >> (i * 8).to_u32()) & 255).to_u8() }
+}
+
+/// Reads a BITMAPINFOHEADER; `.None` if it makes no sense.
+pub fn read_format(b: [u8]) -> Option<Format> {
+    if b.len() < HEADER_SIZE || number_at(b, 0) < 40 { return .None }
+    let w: u64 = number_at(b, 4).to_u64()
+    let raw: u64 = number_at(b, 8).to_u64()
+    let bottom_up: bool = raw < 0x80000000
+    let h: u64 = if bottom_up { raw } else { 0x100000000 - raw }
+    if w == 0 || h == 0 || w > 16384 || h > 16384 { return .None }
+    let bits: u32 = number_at(b, 12) >> 16
+    let code: u32 = number_at(b, 16)
+    let packing: Packing = if code == 0 && bits == 24 { .Bgr24 } else if code == 0 && bits == 32 { .Bgr32 } else if code == YUY2 { .Yuy2 } else { .Other { code } }
+    .Some(.{ width: w, height: h, bottom_up, packing })
+}
+
+/// The packing's name: "RGB24", "RGB32", or the four letters of its code.
+pub fn packing_name(p: Packing) -> str {
+    match p {
+        Packing.Bgr24 => "RGB24",
+        Packing.Bgr32 => "RGB32",
+        Packing.Yuy2 => "YUY2",
+        Packing.Other { code } => {
+            let out: str = ""
+            for i in 0..4 {
+                let c: u32 = (code >> (i * 8).to_u32()) & 255
+                out.push(if c > 32 && c < 127 { std.text.from_scalar(c) } else { "?" })
+            }
+            out
+        }
+    }
+}
+
+fn row_size(f: Format) -> u64 {
+    match f.packing {
+        Packing.Bgr24 => (f.width * 3 + 3) / 4 * 4,
+        Packing.Bgr32 => f.width * 4,
+        _ => (f.width + 1) / 2 * 4,
+    }
+}
+
+/// Turns a driver's bytes into a picture. `.None` for a packing it does not know, or too few bytes.
+pub fn to_frame(f: Format, data: [u8]) -> Option<Frame> {
+    if f.packing is .Other { .. } { return .None }
+    let row: u64 = row_size(f)
+    if data.len() < row * f.height { return .None }
+    let yuv: bool = f.packing is .Yuy2
+    let step: u64 = if f.packing is .Bgr32 { 4 } else { 3 }
+    let rgb: Vec<u8> = Vec.with_capacity(f.width * f.height * 3)
+    for y in 0..f.height {
+        // (YUY2 is top-down whatever the sign of its height)
+        let line: u64 = if f.bottom_up && !yuv { f.height - 1 - y } else { y }
+        let from: [u8] = data[line * row..(line + 1) * row]
+        for x in 0..f.width {
+            if yuv {
+                let pair: u64 = x / 2 * 4
+                let c: (u8, u8, u8) = yuv_dot(from[pair + x % 2 * 2], from[pair + 1], from[pair + 3])
+                rgb.push(c.0)
+                rgb.push(c.1)
+                rgb.push(c.2)
+            } else {
+                let at: u64 = x * step
+                rgb.push(from[at + 2])
+                rgb.push(from[at + 1])
+                rgb.push(from[at])
+            }
+        }
+    }
+    .Some(Frame { width: f.width, height: f.height, rgb })
+}
+
+/// BT.601, 16 to 235, as webcams send it.
+fn yuv_dot(y: u8, u: u8, v: u8) -> (u8, u8, u8) {
+    let c: i32 = (y.to_i32() - 16) * 298 + 128
+    let d: i32 = u.to_i32() - 128
+    let e: i32 = v.to_i32() - 128
+    (level(c + 409 * e), level(c - 100 * d - 208 * e), level(c + 516 * d))
+}
+
+fn level(v: i32) -> u8 { std.num.clamp(v / 256, 0, 255).to_u8() }

@@ -1,0 +1,166 @@
+/// The camera itself, through Video for Windows (avicap32.dll). Handles and addresses are plain u64 numbers.
+///
+///     provide { webcam.Vfw } {
+///         let camera = webcam.open(0, 640, 480)?
+///         let frame = webcam.grab(mut camera)?
+///         webcam.close(mut camera)
+///     }
+namespace webcam
+
+const CONNECT: u32 = 0x40a
+const DISCONNECT: u32 = 0x40b
+const SET_FRAME_CALLBACK: u32 = 0x405
+const GET_USER: u32 = 0x408
+const SET_USER: u32 = 0x409
+const GET_FORMAT: u32 = 0x42c
+const SET_FORMAT: u32 = 0x42d
+const GRAB_NOSTOP: u32 = 0x43d
+/// Room for the largest frame we take: 4K at 4 bytes a dot.
+const ROOM: u64 = 33177600
+
+pub struct Device { index: u32, name: str }
+
+/// Why the camera did not do what was asked.
+pub struct CameraError { why: str }
+
+/// An open camera. Close it: the camera stays on until then.
+pub struct Camera {
+    format: Format
+    priv window: u64
+    /// Four numbers the callback shares with us: frames so far, bytes in the last one, room, address of the bytes.
+    priv shared: u64
+}
+
+pub extern service Vfw {
+    @c_symbol("blood_webcam_frame") fn frame_address() -> std.ffi.CFn<fn(u64, u64) -> i64>;
+    fn describe(index: u32, @ptr mut name: [u16], name_room: i32, @ptr mut version: [u16], version_room: i32) -> i32 = "capGetDriverDescriptionW";
+    fn create(@ptr name: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, id: i32) -> u64 = "capCreateCaptureWindowW";
+    fn destroy(h: u64) -> i32 = "DestroyWindow";
+    fn send(h: u64, m: u32, w: u64, l: u64) -> u64 = "SendMessageW";
+    fn send_callback(h: u64, m: u32, w: u64, f: std.ffi.CFn<fn(u64, u64) -> i64>) -> u64 = "SendMessageW";
+    fn take_format(h: u64, m: u32, n: u64, @ptr mut b: [u8]) -> u64 = "SendMessageW";
+    fn give_format(h: u64, m: u32, n: u64, @ptr b: [u8]) -> u64 = "SendMessageW";
+    fn alloc(flags: u32, n: u64) -> u64 = "GlobalAlloc";
+    fn free(memory: u64) -> u64 = "GlobalFree";
+    fn copy(to: u64, from: u64, n: u64) = "RtlMoveMemory";
+    fn take_numbers(@ptr mut to: [u64], from: u64, n: u64) = "RtlMoveMemory";
+    fn give_numbers(to: u64, @ptr from: [u64], n: u64) = "RtlMoveMemory";
+    fn take_bytes(@ptr mut to: [u8], from: u64, n: u64) = "RtlMoveMemory";
+}
+
+/// Windows calls this while `grab` waits. `video` is a VIDEOHDR: the data's address, then its length and the part used.
+@c_fn("blood_webcam_frame")
+fn on_frame(h: u64, video: u64) -> i64 needs { Vfw } {
+    let shared: u64 = Vfw.send(h, GET_USER, 0, 0)
+    if shared == 0 || video == 0 { return 0 }
+    let from: [u64; 2] = [0, 0]
+    Vfw.take_numbers(mut from, video, 16)
+    let state: [u64; 4] = [0, 0, 0, 0]
+    Vfw.take_numbers(mut state, shared, 32)
+    let used: u64 = from[1] >> 32
+    let n: u64 = if used > 0 { used } else { from[1] & 0xffffffff }
+    if from[0] == 0 || n > state[2] { return 0 }
+    Vfw.copy(state[3], from[0], n)
+    Vfw.give_numbers(shared, [state[0] + 1, n], 16)
+    0
+}
+
+/// The capture drivers Windows offers; the camera is not turned on.
+pub fn devices() -> Vec<Device> needs { Vfw } {
+    let out: Vec<Device> = []
+    for i in 0..10u32 {
+        let name: Vec<u16> = Vec.filled(256, 0u16)
+        let version: Vec<u16> = Vec.filled(256, 0u16)
+        if Vfw.describe(i, mut name, 256, mut version, 256) == 0 { continue }
+        let n: u64 = 0
+        while n < 256 && name[n] != 0 { n += 1 }
+        out.push(Device { index: i, name: std.sys.utf16_slice_to_utf8(name[0..n]) catch { _ => "?" } })
+    }
+    out
+}
+
+fn current_format(window: u64) -> Option<(Format, Vec<u8>)> needs { Vfw } {
+    let n: u64 = Vfw.send(window, GET_FORMAT, 0, 0)
+    if n < HEADER_SIZE || n > 65536 { return .None }
+    let b: Vec<u8> = Vec.filled(n, 0u8)
+    Vfw.take_format(window, GET_FORMAT, n, mut b)
+    let .Some(f) = read_format(b) else { return .None }
+    .Some((f, b))
+}
+
+/// Turns the camera on. The size is a wish: `camera.format` tells what the driver gives. 0 by 0 keeps the driver's own.
+pub fn open(index: u32, width: u32, height: u32) -> Camera needs { Vfw } fails { CameraError } {
+    // A top-level window that is never shown.
+    let window: u64 = Vfw.create(std.sys.utf8_to_utf16_nul("blood-webcam"), 0x80000000, 0, 0, 16, 16, 0, 0)
+    if window == 0 { fail CameraError { why: "Windows made no capture window" } }
+    if Vfw.send(window, CONNECT, index.to_u64(), 0) == 0 {
+        Vfw.destroy(window)
+        fail CameraError { why: "driver $index does not connect: no camera, or another program or the privacy settings hold it" }
+    }
+    let found: Option<(Format, Vec<u8>)> = current_format(window)
+    if found is .Some(now) && width > 0 && height > 0 && (now.0.width != width.to_u64() || now.0.height != height.to_u64()) {
+        let b: Vec<u8> = now.1.clone()
+        put_number(mut b, 4, width)
+        put_number(mut b, 8, height)
+        let bits: u32 = number_at(b, 12) >> 16
+        put_number(mut b, 20, (width * bits + 31) / 32 * 4 * height)
+        Vfw.give_format(window, SET_FORMAT, b.len(), b)
+        found = current_format(window)
+    }
+    let .Some(got) = found else {
+        shut(window)
+        fail CameraError { why: "the driver connects but tells no picture format" }
+    }
+    let shared: u64 = Vfw.alloc(0x40, 32 + ROOM)
+    if shared == 0 {
+        shut(window)
+        fail CameraError { why: "no memory for a frame" }
+    }
+    Vfw.give_numbers(shared, [0, 0, ROOM, shared + 32], 32)
+    Vfw.send(window, SET_USER, 0, shared)
+    if Vfw.send_callback(window, SET_FRAME_CALLBACK, 0, Vfw.frame_address()) == 0 {
+        shut(window)
+        let _ = Vfw.free(shared)
+        fail CameraError { why: "the driver takes no frame callback" }
+    }
+    Camera { format: got.0, window, shared }
+}
+
+fn shut(window: u64) needs { Vfw } {
+    Vfw.send(window, SET_FRAME_CALLBACK, 0, 0)
+    Vfw.send(window, DISCONNECT, 0, 0)
+    let _ = Vfw.destroy(window)
+}
+
+/// Waits for the next frame, in the driver's own packing.
+pub fn grab_raw(mut c: Camera) -> Vec<u8> needs { Vfw } fails { CameraError } {
+    if c.window == 0 { fail CameraError { why: "the camera is closed" } }
+    let before: [u64; 2] = [0, 0]
+    Vfw.take_numbers(mut before, c.shared, 16)
+    let ok: u64 = Vfw.send(c.window, GRAB_NOSTOP, 0, 0)
+    let after: [u64; 2] = [0, 0]
+    Vfw.take_numbers(mut after, c.shared, 16)
+    if ok == 0 { fail CameraError { why: "the driver grabbed no frame" } }
+    if after[0] == before[0] { fail CameraError { why: "the driver says it grabbed a frame, but none came" } }
+    let out: Vec<u8> = Vec.filled(after[1], 0u8)
+    Vfw.take_bytes(mut out, c.shared + 32, after[1])
+    out
+}
+
+/// Waits for the next frame, as RGB.
+pub fn grab(mut c: Camera) -> Frame needs { Vfw } fails { CameraError } {
+    let raw: Vec<u8> = grab_raw(mut c)?
+    let .Some(f) = to_frame(c.format, raw) else {
+        fail CameraError { why: "cannot read ${raw.len()} bytes of ${packing_name(c.format.packing)}" }
+    }
+    f
+}
+
+/// Turns the camera off. Closing twice does no harm.
+pub fn close(mut c: Camera) needs { Vfw } {
+    if c.window == 0 { return }
+    shut(c.window)
+    let _ = Vfw.free(c.shared)
+    c.window = 0
+    c.shared = 0
+}

@@ -1,0 +1,19 @@
+/// Frames from a webcam, through Video for Windows.
+Package {
+    name: "webcam"
+    version: "0.1.0"
+    src: "src"
+    ffi: Ffi {
+        symbols: [
+            "blood_webcam_frame",
+            "DestroyWindow",
+            "GlobalAlloc",
+            "GlobalFree",
+            "RtlMoveMemory",
+            "SendMessageW",
+            "capCreateCaptureWindowW",
+            "capGetDriverDescriptionW",
+        ]
+        windows: Link { libs: ["user32", "vfw32"] }
+    }
+}

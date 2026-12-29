@@ -1,0 +1,8 @@
+/// Tells what a webcam gives, in numbers only. It never keeps or shows a picture.
+Package {
+    name: "probe"
+    version: "0.1.0"
+    src: "src"
+    entry: "probe.main"
+    deps: [Dep { name: "webcam", allow_ffi: true }]
+}
