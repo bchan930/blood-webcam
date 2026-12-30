@@ -1,5 +1,7 @@
 # blood-webcam
 
+[![BloodPkg](https://bloodpkg.org/badge/bchan930/blood-webcam.svg)](https://bloodpkg.org/pkg/bchan930/blood-webcam/)
+
 Webcam frames for [Blood](https://github.com/anomalyco/blood) programs on Windows. Blood only: no C shim, no helper DLL.
 It uses Video for Windows (`avicap32.dll`), an old plain C interface that Windows 11 still has. Early, and tried with one USB camera.
 
